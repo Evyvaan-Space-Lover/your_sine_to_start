@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>your sine to start</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <h1>YOUR SINE TO START</h1>
+  <p>draw and then it gets <i>sine</i>d</p>
+
+  <hr>
+
+  <h2>drawing</h2>
+  <p>Draw something below. Use your finger if you're on a phone.</p>
+
+  <div class="canvases">
+    <div>
+      <h3>original scribble</h3>
+      <canvas id="drawCanvas"></canvas>
+    </div>
+
+    <div>
+      <h3>the fourier thing</h3>
+      <canvas id="resultCanvas"></canvas>
+    </div>
+  </div>
+
+  <p>
+    <button id="clearBtn">clear</button>
+    <button id="undoBtn">undo</button>
+  </p>
+
+  <hr>
+
+  <h2>settings</h2>
+
+  <p>
+    circles: <b id="termsValue">40</b><br>
+    <input id="terms" type="range" min="1" max="256" value="40">
+  </p>
+
+  <hr>
+
+  <h2>Animtion stuff</h2>
+
+  <p>
+    animation type:
+    <select id="animationMode">
+      <option value="static">none (static image)</option>
+      <option value="trace">draw itself</option>
+      <option value="rotate">spin around</option>
+      <option value="bob">move up and down</option>
+    </select>
+  </p>
+
+  <p>
+    duration: <b id="durationValue">2</b> seconds<br>
+    <input id="duration" type="range" min="0.5" max="8" step="0.5" value="2">
+  </p>
+
+  <p>
+    <button id="playBtn">play preview</button>
+    <button id="stopBtn">stop</button>
+  </p>
+
+  <hr>
+
+  <h2>export or import</h2>
+
+  <p>
+    <button id="exportPngBtn">save PNG</button>
+    <button id="exportSheetBtn">save sprite sheet</button>
+  </p>
+
+  <p>
+    <button id="exportJsonBtn">save Fourier data</button>
+    <button id="importBtn">load Fourier data</button>
+    <input id="fileInput" type="file" accept=".json,application/json" hidden>
+  </p>
+
+  <p id="status">waiting for a drawing...</p>
+
+  <hr>
+
+  <h2>stats</h2>
+  <p>points: <b id="pointCount">0</b></p>
+  <p>coefficients: <b id="coefficientCount">0</b></p>
+  <p>state: <b id="state">idle</b></p>
+
+  <hr>
+
+  <p>
+    this website uses Fourier transforms. basically circles doing
+    mathematics. very cool.
+  </p>
+
+  <script src="app.js"></script>
+</body>
+</html>
