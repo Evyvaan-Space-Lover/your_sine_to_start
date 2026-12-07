@@ -1,39 +1,60 @@
+"use strict";
 
 const $ = id => document.getElementById(id);
+const TAU = Math.PI * 2;
+const N = 256;
+const EXPORT_SIZE = 256;
 
 const drawCanvas = $("drawCanvas");
 const resultCanvas = $("resultCanvas");
-
 const drawCtx = drawCanvas.getContext("2d");
 const resultCtx = resultCanvas.getContext("2d");
-
-const N = 256;
-const EXPORT_SIZE = 256;
 
 let layers = [];
 let activeLayer = 0;
 let activeKeyframe = 0;
-
 let rawPoints = [];
 let previousDrawing = [];
-
+let undoStack = [];
 let drawing = false;
 let animating = false;
 let animationId = null;
 let animationStart = 0;
-
 let selectedFrequencies = [];
 let showEpicycles = false;
 let loopAnimation = true;
 let previewSpeed = 1;
+let epicyclePhase = 0;
+let epicycleAnimation = null;
+let referenceEnabled = true;
+let referenceOpacity = 0.25;
 
-const TAU = Math.PI * 2;
-
-
-
+const $status = $("status");
 
 function setStatus(message) {
-  $("status").textContent = message;
+  $status.textContent = message;
+}
+
+function activeLayerData() {
+  return layers[activeLayer];
+}
+
+function activeFrameData() {
+  return activeLayerData()?.keyframes[activeKeyframe];
+}
+
+function createLayer(name, fill = "#f5d329") {
+  return {
+    name,
+    fill,
+    fillColor: fill,
+    fillEnabled: true,
+    stroke: "#171717",
+    strokeWidth: 2,
+    visible: true,
+    opacity: 1,
+    keyframes: [{ points: [], coefficients: [] }]
+  };
 }
 
 function makeButton(text, callback) {
@@ -43,72 +64,98 @@ function makeButton(text, callback) {
   return button;
 }
 
-function makeLabel(text, control) {
-  const label = document.createElement("label");
-  label.append(text, control);
-  return label;
-}
-
 function createEditorControls() {
   const section = document.createElement("section");
   section.id = "assetControls";
 
-
-  // also innerhtml is such a cool thing. i love, THO it is prolly uneeded and veru useless
   section.innerHTML = `
     <hr>
-    <h2>layers and colours</h2>
-    <p>Each layer is a separate coloured vector shape.</p>
+    <h2>Layers and colours</h2>
 
     <p>
       <select id="layerSelect"></select>
-      <button id="addLayerBtn">+ layer</button>
-      <button id="deleteLayerBtn">delete layer</button>
+      <button id="addLayerBtn">+ Layer</button>
+      <button id="deleteLayerBtn">Delete</button>
+      <button id="duplicateLayerBtn">Duplicate</button>
     </p>
 
     <p>
-      fill:
-      <input type="color" id="fillColor" value="#f5d329">
-      stroke:
-      <input type="color" id="strokeColor" value="#171717">
+      <button id="renameLayerBtn">Rename</button>
+      <button id="moveLayerUpBtn">Move up ↑</button>
+      <button id="moveLayerDownBtn">Move down ↓</button>
     </p>
 
     <p>
-      stroke width:
+      <label><input type="checkbox" id="layerVisible" checked> Visible</label>
+      <label><input type="checkbox" id="fillEnabled" checked> Fill enabled</label>
+    </p>
+
+    <p>
+      Fill: <input type="color" id="fillColor" value="#f5d329">
+      Stroke: <input type="color" id="strokeColor" value="#171717">
+    </p>
+
+    <p>
+      Stroke width:
       <input type="number" id="strokeWidth" min="0" max="20"
         step="0.5" value="2">
     </p>
 
-    <hr>
-    <h2>layer keyframes</h2>
     <p>
-      <span id="keyframeLabel">Keyframe 1 / 1</span>
+      Layer opacity:
+      <input type="range" id="layerOpacity" min="0" max="100" value="100">
+      <b id="layerOpacityValue">100%</b>
+    </p>
+
+    <h3>Saved custom colours</h3>
+    <div id="customSwatches" class="colour-swatches"></div>
+    <button id="saveColourBtn">Save current fill colour</button>
+
+    <hr>
+    <h2>Drawing reference</h2>
+    <p>
+      <label><input type="checkbox" id="referenceEnabled" checked>
+      Show previous layer while drawing</label>
     </p>
     <p>
-      <button id="previousKeyframeBtn">← previous</button>
-      <button id="nextKeyframeBtn">next →</button>
-      <button id="addKeyframeBtn">+ add pose</button>
-      <button id="deleteKeyframeBtn">delete pose</button>
+      Reference opacity:
+      <input type="range" id="referenceOpacity" min="5" max="70" value="25">
+      <b id="referenceOpacityValue">25%</b>
+    </p>
+    <p id="referenceStatus">Reference ready.</p>
+
+    <hr>
+    <h2>Layer keyframes</h2>
+    <p><span id="keyframeLabel">Keyframe 1 / 1</span></p>
+    <p>
+      <button id="previousKeyframeBtn">← Previous</button>
+      <button id="nextKeyframeBtn">Next →</button>
+      <button id="addKeyframeBtn">+ Add pose</button>
+      <button id="deleteKeyframeBtn">Delete pose</button>
     </p>
 
     <hr>
-    <h2>animation options</h2>
+    <h2>Animation options</h2>
     <p>
-      <label>
-        <input type="checkbox" id="epicycleToggle">
-        show epicycles
-      </label>
+      <label><input type="checkbox" id="epicycleToggle">
+      Show epicycles</label>
       <br>
-      <label>
-        <input type="checkbox" id="loopToggle" checked>
-        loop animation
-      </label>
+      <label><input type="checkbox" id="loopToggle" checked>
+      Loop animation</label>
     </p>
-
     <p>
-      speed: <b id="speedValue">1.0x</b><br>
+      Speed: <b id="speedValue">1.00x</b><br>
       <input id="speedSlider" type="range"
         min="25" max="250" value="100">
+    </p>
+    <p>
+      Epicycle phase:
+      <input id="phaseSlider" type="range" min="0" max="359" value="0">
+      <b id="phaseValue">0°</b>
+    </p>
+    <p>
+      <button id="animateEpicyclesBtn">Animate epicycles</button>
+      <button id="pauseEpicyclesBtn">Pause epicycles</button>
     </p>
   `;
 
@@ -118,16 +165,41 @@ function createEditorControls() {
     activeLayer = Number(event.target.value);
     activeKeyframe = 0;
     loadActiveKeyframe();
-    updateLayerControls();
-    renderPreview();
   });
 
   $("addLayerBtn").addEventListener("click", addLayer);
   $("deleteLayerBtn").addEventListener("click", deleteLayer);
+  $("duplicateLayerBtn").addEventListener("click", duplicateLayer);
+  $("renameLayerBtn").addEventListener("click", renameLayer);
+  $("moveLayerUpBtn").addEventListener("click", () => moveLayer(-1));
+  $("moveLayerDownBtn").addEventListener("click", () => moveLayer(1));
 
   $("fillColor").addEventListener("input", updateLayerStyle);
   $("strokeColor").addEventListener("input", updateLayerStyle);
   $("strokeWidth").addEventListener("change", updateLayerStyle);
+  $("fillEnabled").addEventListener("change", updateLayerStyle);
+  $("layerVisible").addEventListener("change", updateLayerStyle);
+
+  $("layerOpacity").addEventListener("input", () => {
+    const layer = activeLayerData();
+    layer.opacity = Number($("layerOpacity").value) / 100;
+    $("layerOpacityValue").textContent = $("layerOpacity").value + "%";
+    renderPreview();
+  });
+
+  $("saveColourBtn").addEventListener("click", saveColour);
+
+  $("referenceEnabled").addEventListener("change", () => {
+    referenceEnabled = $("referenceEnabled").checked;
+    redrawOriginal();
+  });
+
+  $("referenceOpacity").addEventListener("input", () => {
+    referenceOpacity = Number($("referenceOpacity").value) / 100;
+    $("referenceOpacityValue").textContent =
+      $("referenceOpacity").value + "%";
+    redrawOriginal();
+  });
 
   $("previousKeyframeBtn").addEventListener("click", previousKeyframe);
   $("nextKeyframeBtn").addEventListener("click", nextKeyframe);
@@ -147,31 +219,17 @@ function createEditorControls() {
     previewSpeed = Number(event.target.value) / 100;
     $("speedValue").textContent = previewSpeed.toFixed(2) + "x";
   });
-}
 
+  $("phaseSlider").addEventListener("input", event => {
+    epicyclePhase = Number(event.target.value) / 360;
+    $("phaseValue").textContent = event.target.value + "°";
+    renderPreview();
+  });
 
+  $("animateEpicyclesBtn").addEventListener("click", animateEpicycles);
+  $("pauseEpicyclesBtn").addEventListener("click", pauseEpicycles);
 
-function createLayer(name, fill = "#f5d329") {
-  return {
-    name,
-    fill,
-    stroke: "#171717",
-    strokeWidth: 2,
-    keyframes: [
-      {
-        points: [],
-        coefficients: []
-      }
-    ]
-  };
-}
-
-function activeLayerData() {
-  return layers[activeLayer];
-}
-
-function activeFrameData() {
-  return activeLayerData().keyframes[activeKeyframe];
+  renderSavedColours();
 }
 
 function updateLayerSelect() {
@@ -192,9 +250,15 @@ function updateLayerControls() {
   const layer = activeLayerData();
   if (!layer) return;
 
-  $("fillColor").value = layer.fill;
-  $("strokeColor").value = layer.stroke;
-  $("strokeWidth").value = layer.strokeWidth;
+  $("fillColor").value = layer.fillColor || layer.fill || "#f5d329";
+  $("strokeColor").value = layer.stroke || "#171717";
+  $("strokeWidth").value = layer.strokeWidth ?? 2;
+  $("fillEnabled").checked = layer.fillEnabled !== false;
+  $("layerVisible").checked = layer.visible !== false;
+
+  const opacity = Math.round((layer.opacity ?? 1) * 100);
+  $("layerOpacity").value = opacity;
+  $("layerOpacityValue").textContent = opacity + "%";
 
   $("keyframeLabel").textContent =
     `Keyframe ${activeKeyframe + 1} / ${layer.keyframes.length}`;
@@ -206,36 +270,90 @@ function updateLayerStyle() {
   const layer = activeLayerData();
   if (!layer) return;
 
-  layer.fill = $("fillColor").value;
+  layer.fillColor = $("fillColor").value;
+  layer.fillEnabled = $("fillEnabled").checked;
+  layer.fill = layer.fillEnabled ? layer.fillColor : "transparent";
   layer.stroke = $("strokeColor").value;
-
   layer.strokeWidth = Math.max(
-    0,
-    Math.min(20, Number($("strokeWidth").value) || 0)
+    0, Math.min(20, Number($("strokeWidth").value) || 0)
   );
+  layer.visible = $("layerVisible").checked;
 
   renderPreview();
+  redrawOriginal();
 }
 
+// --------------------------------------------------
+// Custom saved colours
+// --------------------------------------------------
 
+const COLOUR_STORAGE = "your-sine-to-start-custom-colours";
+let savedColours = [];
 
-function setupCanvas(canvas, ctx) {
-  const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-
-  canvas.width = Math.round(rect.width * dpr);
-  canvas.height = Math.round(rect.height * dpr);
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  clearCanvas(ctx, rect.width, rect.height);
+try {
+  savedColours = JSON.parse(localStorage.getItem(COLOUR_STORAGE) || "[]");
+  if (!Array.isArray(savedColours)) savedColours = [];
+} catch {
+  savedColours = [];
 }
+
+function renderSavedColours() {
+  const container = $("customSwatches");
+  if (!container) return;
+
+  container.innerHTML = "";
+
+  savedColours.forEach((colour, index) => {
+    const wrapper = document.createElement("span");
+    wrapper.className = "swatch-wrapper";
+
+    const button = document.createElement("button");
+    button.className = "colour-swatch";
+    button.style.backgroundColor = colour;
+    button.title = colour;
+
+    button.addEventListener("click", () => {
+      $("fillColor").value = colour;
+      updateLayerStyle();
+    });
+
+    const remove = document.createElement("button");
+    remove.className = "remove-swatch";
+    remove.textContent = "×";
+    remove.title = "Remove colour";
+
+    remove.addEventListener("click", () => {
+      savedColours.splice(index, 1);
+      localStorage.setItem(COLOUR_STORAGE, JSON.stringify(savedColours));
+      renderSavedColours();
+    });
+
+    wrapper.append(button, remove);
+    container.appendChild(wrapper);
+  });
+}
+
+function saveColour() {
+  const colour = $("fillColor").value;
+  if (savedColours.includes(colour)) {
+    setStatus("Colour already saved.");
+    return;
+  }
+
+  savedColours.push(colour);
+  localStorage.setItem(COLOUR_STORAGE, JSON.stringify(savedColours));
+  renderSavedColours();
+  setStatus("Custom colour saved.");
+}
+
+// --------------------------------------------------
+// Canvas
+// --------------------------------------------------
 
 function clearCanvas(ctx, width, height) {
   ctx.clearRect(0, 0, width, height);
-
   ctx.fillStyle = "white";
   ctx.fillRect(0, 0, width, height);
-
   ctx.strokeStyle = "#eeeeee";
   ctx.lineWidth = 1;
 
@@ -254,6 +372,16 @@ function clearCanvas(ctx, width, height) {
   }
 }
 
+function setupCanvas(canvas, ctx) {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+
+  canvas.width = Math.round(rect.width * dpr);
+  canvas.height = Math.round(rect.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  clearCanvas(ctx, rect.width, rect.height);
+}
+
 function resizeCanvases() {
   const oldWidth = drawCanvas.clientWidth;
   const oldHeight = drawCanvas.clientHeight;
@@ -261,22 +389,17 @@ function resizeCanvases() {
   setupCanvas(drawCanvas, drawCtx);
   setupCanvas(resultCanvas, resultCtx);
 
-  const newWidth = drawCanvas.clientWidth;
-  const newHeight = drawCanvas.clientHeight;
+  const sx = oldWidth ? drawCanvas.clientWidth / oldWidth : 1;
+  const sy = oldHeight ? drawCanvas.clientHeight / oldHeight : 1;
 
-  if (oldWidth && oldHeight) {
-    const sx = newWidth / oldWidth;
-    const sy = newHeight / oldHeight;
+  for (const layer of layers) {
+    for (const frame of layer.keyframes) {
+      frame.points = frame.points.map(p => ({
+        x: p.x * sx,
+        y: p.y * sy
+      }));
 
-    for (const layer of layers) {
-      for (const frame of layer.keyframes) {
-        frame.points = frame.points.map(p => ({
-          x: p.x * sx,
-          y: p.y * sy
-        }));
-
-        calculateFrame(frame);
-      }
+      if (frame.points.length >= 5) calculateFrame(frame);
     }
   }
 
@@ -284,11 +407,8 @@ function resizeCanvases() {
   updateFrequencies();
 }
 
-
-
 function getPosition(event) {
   const rect = drawCanvas.getBoundingClientRect();
-
   return {
     x: event.clientX - rect.left,
     y: event.clientY - rect.top
@@ -297,6 +417,10 @@ function getPosition(event) {
 
 drawCanvas.addEventListener("pointerdown", event => {
   event.preventDefault();
+  stopAnimation();
+
+  undoStack.push(rawPoints.map(p => ({ ...p })));
+  if (undoStack.length > 50) undoStack.shift();
 
   previousDrawing = rawPoints.map(p => ({ ...p }));
   rawPoints = [];
@@ -308,7 +432,6 @@ drawCanvas.addEventListener("pointerdown", event => {
 
 drawCanvas.addEventListener("pointermove", event => {
   if (!drawing) return;
-
   event.preventDefault();
   addPoint(event);
 });
@@ -323,18 +446,15 @@ function addPoint(event) {
 
 function finishDrawing() {
   if (!drawing) return;
-
   drawing = false;
 
   if (rawPoints.length < 5) {
-    setStatus("draw a bigger shape.");
+    setStatus("Draw a bigger shape.");
     return;
   }
 
   const frame = activeFrameData();
-
   frame.points = rawPoints.map(p => ({ ...p }));
-
   calculateFrame(frame);
   updateFrequencies();
 
@@ -343,40 +463,89 @@ function finishDrawing() {
 
   redrawOriginal();
   renderPreview();
+  setStatus("Shape transformed.");
+}
 
-  setStatus("shape transformed.");
+function drawRawPath(ctx, points, colour, width, dashed = false) {
+  if (!points || points.length < 2) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x, points[i].y);
+  }
+
+  ctx.closePath();
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.setLineDash(dashed ? [6, 4] : []);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function redrawOriginal() {
   const width = drawCanvas.clientWidth;
   const height = drawCanvas.clientHeight;
-
   clearCanvas(drawCtx, width, height);
 
-  if (rawPoints.length < 2) return;
+  if (referenceEnabled && activeLayer > 0) {
+    const previousLayer = layers[activeLayer - 1];
+    const frame = previousLayer?.keyframes[0];
 
-  drawCtx.beginPath();
-  drawCtx.moveTo(rawPoints[0].x, rawPoints[0].y);
+    if (previousLayer?.visible !== false && frame) {
+      let points = frame.points || [];
 
-  for (let i = 1; i < rawPoints.length; i++) {
-    drawCtx.lineTo(rawPoints[i].x, rawPoints[i].y);
+      if (
+        points.length < 2 &&
+        frame.coefficients?.length === N
+      ) {
+        points = reconstruct(frame.coefficients).map(p => ({
+          x: (p.x + 0.5) * width,
+          y: (0.5 - p.y) * height
+        }));
+      }
+
+      drawCtx.save();
+      drawCtx.globalAlpha = referenceOpacity;
+      drawRawPath(
+        drawCtx,
+        points,
+        previousLayer.stroke || "#555",
+        2,
+        true
+      );
+      drawCtx.restore();
+
+      $("referenceStatus").textContent =
+        "Reference: " + previousLayer.name;
+    } else {
+      $("referenceStatus").textContent = "Previous layer is empty or hidden.";
+    }
+  } else {
+    $("referenceStatus").textContent = "No previous layer to reference.";
   }
 
-  drawCtx.strokeStyle = activeLayerData()?.stroke || "red";
-  drawCtx.lineWidth = 3;
-  drawCtx.lineCap = "round";
-  drawCtx.lineJoin = "round";
-  drawCtx.stroke();
+  drawRawPath(
+    drawCtx,
+    rawPoints,
+    activeLayerData()?.stroke || "#171717",
+    3
+  );
 }
 
-
+// --------------------------------------------------
+// Fourier transform
+// --------------------------------------------------
 
 function resample(points, count) {
   if (points.length < 2) return [];
 
   const path = [...points, points[0]];
   const distances = [0];
-
   let total = 0;
 
   for (let i = 1; i < path.length; i++) {
@@ -384,7 +553,6 @@ function resample(points, count) {
       path[i].x - path[i - 1].x,
       path[i].y - path[i - 1].y
     );
-
     distances.push(total);
   }
 
@@ -399,19 +567,12 @@ function resample(points, count) {
     while (
       segment < distances.length - 1 &&
       distances[segment] < target
-    ) {
-      segment++;
-    }
+    ) segment++;
 
     const a = path[segment - 1];
     const b = path[segment];
-
-    const length =
-      distances[segment] - distances[segment - 1];
-
-    const f = length
-      ? (target - distances[segment - 1]) / length
-      : 0;
+    const length = distances[segment] - distances[segment - 1];
+    const f = length ? (target - distances[segment - 1]) / length : 0;
 
     output.push({
       x: a.x + (b.x - a.x) * f,
@@ -445,7 +606,6 @@ function fft(real, imag) {
   for (let size = 2; size <= n; size *= 2) {
     const half = size / 2;
     const angle = -TAU / size;
-
     const stepCos = Math.cos(angle);
     const stepSin = Math.sin(angle);
 
@@ -459,13 +619,11 @@ function fft(real, imag) {
 
         const tr = wr * real[odd] - wi * imag[odd];
         const ti = wr * imag[odd] + wi * real[odd];
-
         const er = real[even];
         const ei = imag[even];
 
         real[even] = er + tr;
         imag[even] = ei + ti;
-
         real[odd] = er - tr;
         imag[odd] = ei - ti;
 
@@ -493,6 +651,7 @@ function calculateFrame(frame) {
 
   const width = drawCanvas.clientWidth;
   const height = drawCanvas.clientHeight;
+  if (!width || !height) return;
 
   const real = new Float64Array(N);
   const imag = new Float64Array(N);
@@ -516,16 +675,12 @@ function calculateFrame(frame) {
   }
 }
 
-
-
 function updateFrequencies() {
-  const allFrames = layers.flatMap(layer =>
-    layer.keyframes.filter(frame =>
-      frame.coefficients.length === N
-    )
+  const frames = layers.flatMap(layer =>
+    layer.keyframes.filter(frame => frame.coefficients.length === N)
   );
 
-  if (!allFrames.length) {
+  if (!frames.length) {
     selectedFrequencies = [];
     $("coefficientCount").textContent = 0;
     return;
@@ -535,21 +690,15 @@ function updateFrequencies() {
 
   for (let k = 0; k < N; k++) {
     let total = 0;
-
-    for (const frame of allFrames) {
-      total += frame.coefficients[k].amplitude;
-    }
+    for (const frame of frames) total += frame.coefficients[k].amplitude;
 
     averages.push({
-      frequency: allFrames[0].coefficients[k].frequency,
-      amplitude: total / allFrames.length
+      frequency: frames[0].coefficients[k].frequency,
+      amplitude: total / frames.length
     });
   }
 
-  const count = Math.min(
-    N,
-    Math.max(1, Number($("terms").value))
-  );
+  const count = Math.min(N, Math.max(1, Number($("terms").value)));
 
   selectedFrequencies = averages
     .sort((a, b) => b.amplitude - a.amplitude)
@@ -557,14 +706,11 @@ function updateFrequencies() {
     .map(item => item.frequency)
     .sort((a, b) => a - b);
 
-  $("coefficientCount").textContent =
-    selectedFrequencies.length;
+  $("coefficientCount").textContent = selectedFrequencies.length;
 }
 
 function getCoefficient(frame, frequency) {
-  return frame.coefficients.find(
-    c => c.frequency === frequency
-  );
+  return frame.coefficients.find(c => c.frequency === frequency);
 }
 
 function interpolateCoefficients(a, b, amount) {
@@ -573,7 +719,6 @@ function interpolateCoefficients(a, b, amount) {
   for (const frequency of selectedFrequencies) {
     const ca = getCoefficient(a, frequency);
     const cb = getCoefficient(b, frequency);
-
     if (!ca || !cb) continue;
 
     result.push({
@@ -612,14 +757,14 @@ function reconstruct(coefficients) {
   return points;
 }
 
-
+// --------------------------------------------------
+// Rendering
+// --------------------------------------------------
 
 function drawLayer(ctx, layer, progress, width, height) {
-  const keyframes = layer.keyframes;
+  if (layer.visible === false) return;
 
-  if (!keyframes.length) return;
-
-  const valid = keyframes.filter(
+  const valid = layer.keyframes.filter(
     frame => frame.coefficients.length === N
   );
 
@@ -628,32 +773,27 @@ function drawLayer(ctx, layer, progress, width, height) {
   let points;
 
   if (valid.length === 1) {
-    const coeffs = interpolateCoefficients(
-      valid[0],
-      valid[0],
-      0
+    points = reconstruct(
+      interpolateCoefficients(valid[0], valid[0], 0)
     );
-
-    points = reconstruct(coeffs);
   } else {
     const scaled = progress * valid.length;
-    const index = Math.min(
-      Math.floor(scaled),
-      valid.length - 1
-    );
-
+    const index = Math.min(Math.floor(scaled), valid.length - 1);
     const amount = scaled - index;
 
-    const a = valid[index];
-    const b = valid[(index + 1) % valid.length];
-
     points = reconstruct(
-      interpolateCoefficients(a, b, amount)
+      interpolateCoefficients(
+        valid[index],
+        valid[(index + 1) % valid.length],
+        amount
+      )
     );
   }
 
   if (!points.length) return;
 
+  ctx.save();
+  ctx.globalAlpha *= layer.opacity ?? 1;
   ctx.beginPath();
 
   points.forEach((p, i) => {
@@ -666,8 +806,8 @@ function drawLayer(ctx, layer, progress, width, height) {
 
   ctx.closePath();
 
-  if (layer.fill !== "transparent") {
-    ctx.fillStyle = layer.fill;
+  if (layer.fillEnabled !== false && layer.fill !== "transparent") {
+    ctx.fillStyle = layer.fillColor || layer.fill;
     ctx.fill();
   }
 
@@ -677,12 +817,78 @@ function drawLayer(ctx, layer, progress, width, height) {
     ctx.lineJoin = "round";
     ctx.stroke();
   }
+
+  ctx.restore();
 }
 
 function renderScene(ctx, progress, width, height) {
   for (const layer of layers) {
     drawLayer(ctx, layer, progress, width, height);
   }
+}
+
+function drawActiveEpicycles(time = epicyclePhase) {
+  const frame = activeFrameData();
+  if (!frame || frame.coefficients.length !== N) return;
+
+  const width = resultCanvas.clientWidth;
+  const height = resultCanvas.clientHeight;
+
+  const coefficients = frame.coefficients
+    .filter(c => selectedFrequencies.includes(c.frequency))
+    .sort((a, b) => a.frequency - b.frequency);
+
+  let x = 0;
+  let y = 0;
+
+  for (const c of coefficients) {
+    const angle = TAU * c.frequency * time;
+    const vx = c.re * Math.cos(angle) - c.im * Math.sin(angle);
+    const vy = c.re * Math.sin(angle) + c.im * Math.cos(angle);
+
+    const oldX = x;
+    const oldY = y;
+    x += vx;
+    y += vy;
+
+    const radius = Math.hypot(c.re, c.im);
+
+    resultCtx.beginPath();
+    resultCtx.arc(
+      (oldX + 0.5) * width,
+      (0.5 - oldY) * height,
+      radius * width,
+      0,
+      TAU
+    );
+    resultCtx.strokeStyle = "#aaa";
+    resultCtx.lineWidth = 1;
+    resultCtx.stroke();
+
+    resultCtx.beginPath();
+    resultCtx.moveTo(
+      (oldX + 0.5) * width,
+      (0.5 - oldY) * height
+    );
+    resultCtx.lineTo(
+      (x + 0.5) * width,
+      (0.5 - y) * height
+    );
+    resultCtx.strokeStyle = "#d33";
+    resultCtx.lineWidth = 1.5;
+    resultCtx.stroke();
+  }
+
+  resultCtx.beginPath();
+  resultCtx.arc(
+    (x + 0.5) * width,
+    (0.5 - y) * height,
+    4,
+    0,
+    TAU
+  );
+  resultCtx.fillStyle = "#111";
+  resultCtx.fill();
 }
 
 function renderPreview() {
@@ -699,94 +905,91 @@ function renderPreview() {
   renderScene(resultCtx, 0, width, height);
 }
 
-function drawActiveEpicycles() {
-  const frame = activeFrameData();
-
-  if (!frame || frame.coefficients.length !== N) return;
-
-  const width = resultCanvas.clientWidth;
-  const height = resultCanvas.clientHeight;
-
-  let x = 0;
-  let y = 0;
-
-  const coeffs = frame.coefficients
-    .filter(c => selectedFrequencies.includes(c.frequency))
-    .sort((a, b) => a.frequency - b.frequency);
-
-  for (const c of coeffs) {
-    const oldX = x;
-    const oldY = y;
-
-    x += c.re;
-    y += c.im;
-
-    const radius = Math.hypot(c.re, c.im);
-
-    resultCtx.beginPath();
-    resultCtx.arc(
-      (oldX + 0.5) * width,
-      (0.5 - oldY) * height,
-      radius * width,
-      0,
-      TAU
-    );
-
-    resultCtx.strokeStyle = "#aaa";
-    resultCtx.lineWidth = 1;
-    resultCtx.stroke();
-
-    resultCtx.beginPath();
-    resultCtx.moveTo(
-      (oldX + 0.5) * width,
-      (0.5 - oldY) * height
-    );
-    resultCtx.lineTo(
-      (x + 0.5) * width,
-      (0.5 - y) * height
-    );
-
-    resultCtx.strokeStyle = "red";
-    resultCtx.stroke();
-  }
-}
-
+// --------------------------------------------------
+// Layers
+// --------------------------------------------------
 
 function addLayer() {
   stopAnimation();
 
-  const layer = createLayer(`layer ${layers.length + 1}`);
-
-  layers.push(layer);
+  layers.push(createLayer(`layer ${layers.length + 1}`));
   activeLayer = layers.length - 1;
   activeKeyframe = 0;
 
   loadActiveKeyframe();
-  updateLayerControls();
   updateFrequencies();
 
-  setStatus("new layer added.");
+  setStatus("New layer added. Previous layer is visible as a reference.");
 }
 
 function deleteLayer() {
   if (layers.length <= 1) {
-    setStatus("you need at least one layer.");
+    setStatus("You need at least one layer.");
     return;
   }
 
   stopAnimation();
-
   layers.splice(activeLayer, 1);
   activeLayer = Math.min(activeLayer, layers.length - 1);
   activeKeyframe = 0;
 
   loadActiveKeyframe();
-  updateLayerControls();
   updateFrequencies();
-
-  setStatus("layer deleted.");
+  setStatus("Layer deleted.");
 }
 
+function duplicateLayer() {
+  stopAnimation();
+
+  const source = activeLayerData();
+  const copy = {
+    ...source,
+    name: source.name + " copy",
+    keyframes: source.keyframes.map(frame => ({
+      points: frame.points.map(p => ({ ...p })),
+      coefficients: frame.coefficients.map(c => ({ ...c }))
+    }))
+  };
+
+  layers.splice(activeLayer + 1, 0, copy);
+  activeLayer++;
+  activeKeyframe = 0;
+
+  loadActiveKeyframe();
+  updateFrequencies();
+  setStatus("Layer duplicated.");
+}
+
+function renameLayer() {
+  const layer = activeLayerData();
+  const name = prompt("Layer name:", layer.name);
+
+  if (name === null) return;
+  if (!name.trim()) {
+    setStatus("Layer name cannot be empty.");
+    return;
+  }
+
+  layer.name = name.trim();
+  updateLayerControls();
+  setStatus("Layer renamed.");
+}
+
+function moveLayer(direction) {
+  const target = activeLayer + direction;
+
+  if (target < 0 || target >= layers.length) return;
+
+  stopAnimation();
+
+  [layers[activeLayer], layers[target]] =
+    [layers[target], layers[activeLayer]];
+
+  activeLayer = target;
+  loadActiveKeyframe();
+  updateFrequencies();
+  setStatus("Layer order changed.");
+}
 
 function loadActiveKeyframe() {
   const frame = activeFrameData();
@@ -804,17 +1007,13 @@ function loadActiveKeyframe() {
 
 function previousKeyframe() {
   const count = activeLayerData().keyframes.length;
-
   activeKeyframe = (activeKeyframe - 1 + count) % count;
-
   loadActiveKeyframe();
 }
 
 function nextKeyframe() {
   const count = activeLayerData().keyframes.length;
-
   activeKeyframe = (activeKeyframe + 1) % count;
-
   loadActiveKeyframe();
 }
 
@@ -836,38 +1035,33 @@ function addKeyframe() {
   updateFrequencies();
   loadActiveKeyframe();
 
-  setStatus("new keyframe added. Draw the next pose.");
+  setStatus("New keyframe added. Draw the next pose.");
 }
 
 function deleteKeyframe() {
   const layer = activeLayerData();
 
   if (layer.keyframes.length <= 1) {
-    setStatus("each layer needs at least one keyframe.");
+    setStatus("Each layer needs at least one keyframe.");
     return;
   }
 
-  stopAnimation();
-
   layer.keyframes.splice(activeKeyframe, 1);
-  activeKeyframe = Math.min(
-    activeKeyframe,
-    layer.keyframes.length - 1
-  );
+  activeKeyframe = Math.min(activeKeyframe, layer.keyframes.length - 1);
 
   updateFrequencies();
   loadActiveKeyframe();
-
-  setStatus("keyframe deleted.");
+  setStatus("Keyframe deleted.");
 }
 
+// --------------------------------------------------
+// Animation
+// --------------------------------------------------
 
 function renderAnimation(timestamp) {
   if (!animating) return;
 
-  const duration =
-    Number($("duration").value) * 1000 / previewSpeed;
-
+  const duration = Number($("duration").value) * 1000 / previewSpeed;
   const elapsed = (timestamp - animationStart) / duration;
 
   if (!loopAnimation && elapsed >= 1) {
@@ -882,44 +1076,41 @@ function renderAnimation(timestamp) {
   }
 
   const progress = ((elapsed % 1) + 1) % 1;
-
-  const width = resultCanvas.clientWidth;
-  const height = resultCanvas.clientHeight;
-
-  clearCanvas(resultCtx, width, height);
-  renderScene(resultCtx, progress, width, height);
+  clearCanvas(resultCtx, resultCanvas.clientWidth, resultCanvas.clientHeight);
+  renderScene(
+    resultCtx,
+    progress,
+    resultCanvas.clientWidth,
+    resultCanvas.clientHeight
+  );
 
   animationId = requestAnimationFrame(renderAnimation);
 }
 
 function playAnimation() {
-  const hasAnimation = layers.some(
-    layer => layer.keyframes.length > 1
-  );
+  const hasAnimation = layers.some(layer => layer.keyframes.length > 1);
 
   if (!hasAnimation) {
-    setStatus("add another keyframe to at least one layer.");
+    setStatus("Add another keyframe to at least one layer.");
     return;
   }
 
   const incomplete = layers.some(layer =>
-    layer.keyframes.some(frame =>
-      frame.coefficients.length !== N
-    )
+    layer.keyframes.some(frame => frame.coefficients.length !== N)
   );
 
   if (incomplete) {
-    setStatus("draw every keyframe before playing.");
+    setStatus("Draw every keyframe before playing.");
     return;
   }
 
+  pauseEpicycles();
   stopAnimation();
 
   animating = true;
   animationStart = performance.now();
-
   $("state").textContent = "animating";
-  setStatus("playing animation...");
+  setStatus("Playing animation...");
 
   animationId = requestAnimationFrame(renderAnimation);
 }
@@ -936,6 +1127,50 @@ function stopAnimation() {
   renderPreview();
 }
 
+function animateEpicycles() {
+  const frame = activeFrameData();
+
+  if (!frame || frame.coefficients.length !== N) {
+    setStatus("Draw a shape first.");
+    return;
+  }
+
+  stopAnimation();
+  pauseEpicycles();
+
+  showEpicycles = true;
+  $("epicycleToggle").checked = true;
+
+  let start = null;
+
+  function tick(timestamp) {
+    if (start === null) start = timestamp;
+
+    const elapsed = (timestamp - start) / 4000;
+    const phase = (epicyclePhase + elapsed) % 1;
+
+    clearCanvas(resultCtx, resultCanvas.clientWidth, resultCanvas.clientHeight);
+    drawActiveEpicycles(phase);
+
+    epicycleAnimation = requestAnimationFrame(tick);
+  }
+
+  epicycleAnimation = requestAnimationFrame(tick);
+  setStatus("Animating epicycles.");
+}
+
+function pauseEpicycles() {
+  if (epicycleAnimation !== null) {
+    cancelAnimationFrame(epicycleAnimation);
+    epicycleAnimation = null;
+  }
+
+  renderPreview();
+}
+
+// --------------------------------------------------
+// Main controls
+// --------------------------------------------------
 
 $("terms").addEventListener("input", () => {
   $("termsValue").textContent = $("terms").value;
@@ -958,40 +1193,41 @@ $("stopBtn").addEventListener("click", stopAnimation);
 $("clearBtn").addEventListener("click", () => {
   stopAnimation();
 
+  undoStack.push(rawPoints.map(p => ({ ...p })));
   rawPoints = [];
-  previousDrawing = [];
-
   activeFrameData().points = [];
   activeFrameData().coefficients = [];
 
   $("pointCount").textContent = 0;
-
   updateFrequencies();
   redrawOriginal();
   renderPreview();
-
-  setStatus("current keyframe cleared.");
+  setStatus("Current keyframe cleared.");
 });
 
 $("undoBtn").addEventListener("click", () => {
   stopAnimation();
 
-  rawPoints = previousDrawing.map(p => ({ ...p }));
-  previousDrawing = [];
+  if (!undoStack.length) {
+    setStatus("Nothing to undo.");
+    return;
+  }
 
+  rawPoints = undoStack.pop();
   activeFrameData().points = rawPoints.map(p => ({ ...p }));
 
   calculateFrame(activeFrameData());
   updateFrequencies();
 
   $("pointCount").textContent = rawPoints.length;
-
   redrawOriginal();
   renderPreview();
-
-  setStatus("undo complete.");
+  setStatus("Undo complete.");
 });
 
+// --------------------------------------------------
+// Import and export
+// --------------------------------------------------
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -1008,12 +1244,15 @@ function serializeLayer(layer) {
   return {
     name: layer.name,
     fill: layer.fill,
+    fillColor: layer.fillColor,
+    fillEnabled: layer.fillEnabled,
     stroke: layer.stroke,
     strokeWidth: layer.strokeWidth,
+    visible: layer.visible,
+    opacity: layer.opacity,
 
     keyframes: layer.keyframes.map((frame, index) => ({
       time: index / layer.keyframes.length,
-
       coefficients: frame.coefficients.map(c => ({
         frequency: c.frequency,
         re: c.re,
@@ -1052,66 +1291,73 @@ function makeProjectJSON() {
   };
 }
 
-
 $("exportJsonBtn").addEventListener("click", () => {
   for (const layer of layers) {
     for (const frame of layer.keyframes) {
-      if (frame.points.length >= 5) {
-        calculateFrame(frame);
-      }
+      if (frame.points.length >= 5) calculateFrame(frame);
     }
   }
 
   const incomplete = layers.some(layer =>
-    layer.keyframes.some(frame =>
-      frame.coefficients.length !== N
-    )
+    layer.keyframes.some(frame => frame.coefficients.length !== N)
   );
 
   if (incomplete) {
-    setStatus("every keyframe needs a completed drawing.");
+    setStatus("Every keyframe needs a completed drawing.");
     return;
   }
 
-  const data = makeProjectJSON();
-
   downloadBlob(
-    new Blob([JSON.stringify(data, null, 2)], {
+    new Blob([JSON.stringify(makeProjectJSON(), null, 2)], {
       type: "application/json"
     }),
     "fourier-character.json"
   );
 
-  setStatus("complete Fourier asset exported as JSON.");
+  setStatus("Fourier asset exported.");
 });
-
 
 $("exportPngBtn").addEventListener("click", () => {
   const canvas = document.createElement("canvas");
-
   canvas.width = EXPORT_SIZE;
   canvas.height = EXPORT_SIZE;
 
   const ctx = canvas.getContext("2d");
-
   renderScene(ctx, 0, EXPORT_SIZE, EXPORT_SIZE);
 
   canvas.toBlob(blob => {
     if (blob) downloadBlob(blob, "asset-preview.png");
   });
 
-  setStatus("preview PNG exported.");
+  setStatus("Preview PNG exported.");
 });
 
-// Sprite sheets are no longer the primary export format.
 $("exportSheetBtn").addEventListener("click", () => {
-  setStatus("use JSON export for the complete animated asset.");
+  const frames = 16;
+  const canvas = document.createElement("canvas");
+  canvas.width = EXPORT_SIZE * 4;
+  canvas.height = EXPORT_SIZE * 4;
+
+  const ctx = canvas.getContext("2d");
+
+  for (let i = 0; i < frames; i++) {
+    const x = (i % 4) * EXPORT_SIZE;
+    const y = Math.floor(i / 4) * EXPORT_SIZE;
+
+    ctx.save();
+    ctx.translate(x, y);
+    renderScene(ctx, i / frames, EXPORT_SIZE, EXPORT_SIZE);
+    ctx.restore();
+  }
+
+  canvas.toBlob(blob => {
+    if (blob) downloadBlob(blob, "fourier-spritesheet.png");
+  });
+
+  setStatus("Sprite sheet exported.");
 });
 
-
-$("importBtn").addEventListener("click", () => {
-  $("fileInput").click();
-});
+$("importBtn").addEventListener("click", () => $("fileInput").click());
 
 $("fileInput").addEventListener("change", async event => {
   const file = event.target.files[0];
@@ -1133,26 +1379,20 @@ $("fileInput").addEventListener("change", async event => {
       throw new Error("Too many layers.");
     }
 
-    const importedLayers = data.layers.map(layer => {
-      if (
-        !Array.isArray(layer.keyframes) ||
-        !layer.keyframes.length
-      ) {
-        throw new Error("Invalid layer keyframes.");
+    const imported = data.layers.map(layer => {
+      if (!Array.isArray(layer.keyframes) || !layer.keyframes.length) {
+        throw new Error("Invalid keyframes.");
       }
 
       return {
         name: String(layer.name || "layer"),
-        fill: /^#[0-9a-f]{6}$/i.test(layer.fill)
-          ? layer.fill
-          : "transparent",
-        stroke: /^#[0-9a-f]{6}$/i.test(layer.stroke)
-          ? layer.stroke
-          : "#171717",
-        strokeWidth: Math.max(
-          0,
-          Math.min(20, Number(layer.strokeWidth) || 0)
-        ),
+        fill: layer.fill || "#f5d329",
+        fillColor: layer.fillColor || layer.fill || "#f5d329",
+        fillEnabled: layer.fillEnabled !== false,
+        stroke: layer.stroke || "#171717",
+        strokeWidth: Math.max(0, Math.min(20, Number(layer.strokeWidth) || 0)),
+        visible: layer.visible !== false,
+        opacity: Number.isFinite(layer.opacity) ? layer.opacity : 1,
 
         keyframes: layer.keyframes.map(frame => {
           if (
@@ -1179,33 +1419,28 @@ $("fileInput").addEventListener("change", async event => {
             };
           });
 
-          return {
-            points: [],
-            coefficients
-          };
+          return { points: [], coefficients };
         })
       };
     });
 
     stopAnimation();
+    pauseEpicycles();
 
-    layers = importedLayers;
+    layers = imported;
     activeLayer = 0;
     activeKeyframe = 0;
 
     const duration = Number(data.animation?.duration);
-
     if (Number.isFinite(duration)) {
       $("duration").value = Math.max(0.5, Math.min(8, duration));
-      $("durationValue").textContent =
-        Number($("duration").value).toFixed(1);
+      $("durationValue").textContent = Number($("duration").value).toFixed(1);
     }
 
     loopAnimation = data.animation?.loop !== false;
     $("loopToggle").checked = loopAnimation;
 
     const terms = Number(data.settings?.previewTerms);
-
     if (Number.isFinite(terms)) {
       $("terms").value = Math.max(1, Math.min(N, terms));
       $("termsValue").textContent = $("terms").value;
@@ -1213,26 +1448,22 @@ $("fileInput").addEventListener("change", async event => {
 
     updateFrequencies();
     loadActiveKeyframe();
-    updateLayerControls();
 
-    $("state").textContent = "ready";
-
-    setStatus(
-      `${layers.length} layers imported with Fourier animation data.`
-    );
+    setStatus(`${layers.length} layers imported.`);
   } catch (error) {
-    setStatus("import error: " + error.message);
+    setStatus("Import error: " + error.message);
   }
 
   event.target.value = "";
 });
 
+// --------------------------------------------------
+// Startup
+// --------------------------------------------------
 
 createEditorControls();
 
-layers = [
-  createLayer("body", "#f5d329")
-];
+layers = [createLayer("body", "#f5d329")];
 
 resizeCanvases();
 updateLayerControls();
@@ -1243,4 +1474,4 @@ window.addEventListener("resize", () => {
   resizeCanvases();
 });
 
-setStatus("draw your first layer.");
+setStatus("Draw your first layer.");
